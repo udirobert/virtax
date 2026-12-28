@@ -3604,9 +3604,9 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
         // has room to spare, and one per prefix or bucket is kept too.
         // Only a layer that wrote since: a fresh one that wrote nothing has
         // nothing to give back.
-        // While short or owing, the other slot is brought to the same end
-        // too: what the layer gives back lies below both slots' start, so
-        // its returns come back with no write more.
+        // While short, owing or over its log's bound, the other slot is
+        // brought to the same end too: what the layer gives back lies below
+        // both slots' start, so what it frees comes back with no write more.
         let other_behind = held.at > BLOCK_U64
             && held
                 .refs
@@ -3614,7 +3614,7 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
                 .any(|refs| refs.as_ref().is_none_or(|refs| refs.at < held.at));
         let wanted = log.end.saturating_sub(held.at) >= gap
             || ((throttled || short) && log.end > held.at.max(BLOCK_U64))
-            || (short && other_behind && log.end >= held.at);
+            || ((short || throttled) && other_behind && log.end >= held.at);
         let due = wanted;
         held.held_back = soon(shared, &held) && (wanted || held.pending.is_some());
         match (held.pending.is_none() && due, throttled) {

@@ -11949,7 +11949,9 @@ fn the_older_slot_replays_whole_after_the_newer_one_gave_back_what_it_freed() {
         };
         writes(0, 1, 4);
         assert!(engine.checkpoint_turn(&volume));
-        writes(MIB, 10, 4);
+        // Written over: below the older checkpoint, dead by the time of
+        // both slots, what the give-back below may take.
+        writes(0, 10, 4);
         assert!(engine.checkpoint_turn(&volume));
         settle(&engine);
         let older = stats(&engine, "v-0").checkpoint;
@@ -11963,6 +11965,16 @@ fn the_older_slot_replays_whole_after_the_newer_one_gave_back_what_it_freed() {
         let newer = stats(&engine, "v-0").checkpoint;
         assert!(newer > older, "a newer checkpoint ({pool})");
         assert!(engine.give_back_turn(&volume));
+        let given_back = stats(&engine, "v-0").given_back;
+        assert!(
+            !given_back.is_empty(),
+            "the give-back gave something back ({pool})"
+        );
+        let below = u32::try_from(older / (256 * 1024)).expect("an ordinal");
+        assert!(
+            given_back.iter().all(|ordinal| *ordinal < below),
+            "all it gave back lies below the older slot's start, segment {below} ({pool}): {given_back:?}"
+        );
         drop(disk);
         let _ = engine.stop();
         drop(engine);
