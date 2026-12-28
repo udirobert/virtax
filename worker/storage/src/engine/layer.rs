@@ -3559,6 +3559,12 @@ fn checkpoint(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: u64) {
     checkpoint_turn(shared, layer, pushed);
 }
 
+/// One give-back turn of `layer`: a test's.
+#[cfg(feature = "testing")]
+pub(super) fn give_back_turn(shared: &Arc<Shared>, layer: &Arc<Layer>) {
+    give_back(shared, layer);
+}
+
 /// One checkpoint's turn of `layer`, at what its log has pushed: a test's.
 #[cfg(feature = "testing")]
 pub(super) fn checkpoint_turn_at_pushed(shared: &Arc<Shared>, layer: &Arc<Layer>) {
@@ -3598,8 +3604,17 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
         // has room to spare, and one per prefix or bucket is kept too.
         // Only a layer that wrote since: a fresh one that wrote nothing has
         // nothing to give back.
+        // While short or owing, the other slot is brought to the same end
+        // too: what the layer gives back lies below both slots' start, so
+        // its returns come back with no write more.
+        let other_behind = held.at > BLOCK_U64
+            && held
+                .refs
+                .iter()
+                .any(|refs| refs.as_ref().is_none_or(|refs| refs.at < held.at));
         let wanted = log.end.saturating_sub(held.at) >= gap
-            || ((throttled || short) && log.end > held.at.max(BLOCK_U64));
+            || ((throttled || short) && log.end > held.at.max(BLOCK_U64))
+            || (short && other_behind && log.end >= held.at);
         let due = wanted;
         held.held_back = soon(shared, &held) && (wanted || held.pending.is_some());
         match (held.pending.is_none() && due, throttled) {
@@ -4564,10 +4579,16 @@ fn give_back(shared: &Arc<Shared>, layer: &Arc<Layer>) {
     }
     let candidates: Vec<u32> = {
         let held = layer.checkpoints();
-        let Some(newest) = held.refs.iter().flatten().max_by_key(|refs| refs.at) else {
+        // Only once both slots hold a checkpoint, and only below where the
+        // older one begins, named by neither: an open that finds the newer
+        // slot not whole replays from the other, and finds every segment
+        // that replay reads.
+        let [Some(one), Some(other)] = &held.refs else {
             return;
         };
-        let before = layer.store.ordinal(newest.at);
+        let slots = [one, other];
+        let older = one.at.min(other.at);
+        let before = layer.store.ordinal(older);
         let before = layer
             .kept_from(before)
             .map_or(before, |kept| kept.min(before));
@@ -4584,7 +4605,7 @@ fn give_back(shared: &Arc<Shared>, layer: &Arc<Layer>) {
             .filter(|ordinal| {
                 !given_back.contains(ordinal)
                     && !live.contains(ordinal)
-                    && !newest.ordinals.contains(ordinal)
+                    && !slots.iter().any(|slot| slot.ordinals.contains(ordinal))
                     && (layer.store.has_ordinal(*ordinal).unwrap_or(true)
                         || layer.store.place(*ordinal).is_some())
             })

@@ -1975,6 +1975,18 @@ impl Engine {
         true
     }
 
+    /// Runs one give-back turn of `volume`'s live layer, for a test that has
+    /// what its checkpoints free given back at a moment of its choosing;
+    /// false when the volume has no live layer here.
+    #[cfg(feature = "testing")]
+    pub fn give_back_turn(&self, volume: &VolumeName) -> bool {
+        let Some(live) = self.disk(volume).and_then(|disk| disk.chain().live.clone()) else {
+            return false;
+        };
+        super::layer::give_back_turn(&self.shared, &live);
+        true
+    }
+
     /// Holds every live layer's cleaning, or lets it go on, for a test that
     /// builds a log over its bound while the pool has room.
     #[cfg(feature = "testing")]
