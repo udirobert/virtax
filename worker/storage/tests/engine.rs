@@ -11913,7 +11913,13 @@ fn the_older_slot_replays_whole_after_the_newer_one_gave_back_what_it_freed() {
     const WRITE: usize = 120 * 1024;
     for pool in ["file", "plain", "appending"] {
         let (place, objects) = match pool {
-            "file" => (Place::new(512 * MIB, 256 * 1024, 128 * 1024), None),
+            // A file pool whatever VIRTAX_TEST_POOL says.
+            "file" => {
+                let mut place = Place::new(512 * MIB, 256 * 1024, 128 * 1024);
+                place.bucket = None;
+                place.tally = None;
+                (place, None)
+            }
             appending => {
                 let (place, objects) = Place::on_memory_of(256 * 1024, appending == "appending");
                 (place, Some(objects))
