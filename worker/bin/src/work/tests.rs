@@ -558,6 +558,8 @@ struct Module {
     forget_panics: bool,
     /// Layers whose forget fails.
     forget_fails: BTreeSet<MemoryLayerName>,
+    /// Layers whose forget succeeded.
+    forgotten: Vec<MemoryLayerName>,
     in_use: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// A write at this place in the machine's memory waits until its gate is
     /// opened, as a write that faults its pages in slowly does.
@@ -1035,6 +1037,7 @@ impl Memory for FakeMemory {
             (true, _) => Outcome::InUse,
             (false, true) => {
                 module.layers.remove(layer);
+                module.forgotten.push(layer.clone());
                 Outcome::Done
             }
             (false, false) => Outcome::Missing,

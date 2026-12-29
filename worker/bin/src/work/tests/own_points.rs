@@ -49,6 +49,11 @@ fn merges(bench: &Bench) -> u64 {
     bench.memory.0.lock().unwrap().merged
 }
 
+/// The layers the host module has forgotten.
+fn forgotten(bench: &Bench) -> Vec<MemoryLayerName> {
+    bench.memory.0.lock().unwrap().forgotten.clone()
+}
+
 /// Waits until the host module has made more than `before` merges, and the
 /// cluster has the region of `machine` over the merged layer.
 async fn merged_since(bench: &Bench, machine: &str, before: u64) {
@@ -95,11 +100,18 @@ async fn a_capture_flattens_its_frozen_layers_when_the_worker_is_told_to() {
     let first = captured(&bench, "m-flat", "p-flat-1").await;
     assert_eq!(first.len(), 1, "the first capture has one frozen layer");
     assert_eq!(merges(&bench), 0, "one layer needs no flattening");
+    let forgotten_before = forgotten(&bench).len();
     let second = captured(&bench, "m-flat", "p-flat-2").await;
     assert_eq!(
         second.len(),
         1,
         "the second capture's two frozen layers are flattened: {second:?}"
+    );
+    assert!(
+        forgotten(&bench)[forgotten_before..]
+            .iter()
+            .any(|layer| *layer != first[0] && *layer != second[0]),
+        "the frozen layer the second flattening replaced is forgotten"
     );
     assert_eq!(merges(&bench), 1, "the second capture was flattened");
     assert_ne!(

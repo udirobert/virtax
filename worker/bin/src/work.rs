@@ -12162,12 +12162,28 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         if !flatten || made.under.len() < 2 {
                             return Ok(made);
                         }
+                        let frozen_own = made.under.last().cloned();
                         let flattened = MemoryLayerName::from(fresh(&machine));
-                        memory
+                        let merged = memory
                             .merge(region, &made.under, &flattened)
                             .map_err(|error| {
                                 error.context("its frozen memory layers cannot be flattened")
-                            })
+                            })?;
+                        if let Some(layer) = frozen_own {
+                            match memory.forget(&layer) {
+                                Ok(Outcome::Done) => {}
+                                Ok(outcome) => tracing::warn!(
+                                    %layer,
+                                    ?outcome,
+                                    "a frozen memory layer merged into a capture is not forgotten"
+                                ),
+                                Err(error) => tracing::warn!(
+                                    %layer,
+                                    "a frozen memory layer merged into a capture is not forgotten: {error:#}"
+                                ),
+                            }
+                        }
+                        Ok(merged)
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
             })
