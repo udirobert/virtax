@@ -12092,7 +12092,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if self.still.is_none() {
             self.still = Some(self.shared.gate.hold(id)?);
         }
-        let flatten_captures = self.flatten_captures;
+        let flatten_captures = self.flatten_captures
+            && matches!(held_for, HeldFor::Point)
+            && *kept == Kept::ForCallers;
         let running = self
             .running
             .as_mut()

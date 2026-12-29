@@ -125,6 +125,45 @@ async fn a_capture_flattens_its_frozen_layers_when_the_worker_is_told_to() {
     bench.end().await;
 }
 
+/// Capture flattening is for points callers ask for, not for hibernation:
+/// a worker told to flatten captures hibernates the same machine without
+/// merging its frozen layers again.
+#[tokio::test]
+async fn a_hibernation_is_not_flattened_when_the_worker_flattens_captures() {
+    let bench = Bench::flattening().await;
+    bench.create("m-hibernate-flat", "10.64.0.3").await;
+    want(&bench.local, phase_of("m-hibernate-flat", Phase::Running)).await;
+    captured(&bench, "m-hibernate-flat", "p-hibernate-flat-1").await;
+    captured(&bench, "m-hibernate-flat", "p-hibernate-flat-2").await;
+    let before = merges(&bench);
+    assert_eq!(before, 1, "the caller's second capture was flattened");
+    want(
+        &bench.local,
+        Want::Want {
+            machine: "m-hibernate-flat".into(),
+            phase: Phase::Hibernated,
+        },
+    )
+    .await;
+    want(
+        &bench.local,
+        Want::Wait {
+            on: Awaited::Phase {
+                machine: "m-hibernate-flat".into(),
+                phase: Phase::Hibernated,
+            },
+            seconds: 60,
+        },
+    )
+    .await;
+    assert_eq!(
+        merges(&bench),
+        before,
+        "hibernation froze the memory without capture flattening"
+    );
+    bench.end().await;
+}
+
 /// A machine whose newest point is always kept, so that the point names every
 /// layer under the region, has those layers merged once the region is past
 /// half the most a region may have. The point goes on naming the layers it
