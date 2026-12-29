@@ -488,14 +488,14 @@ fn a_page_is_unmapped_everywhere_before_it_is_copied_up() {
     forgotten(&control, [&layer]);
 }
 
-/// Whether a write of the page at `word` unmaps the page anywhere first: the test hook holds the next zap of a range
-/// holding the address, and the write waits for it while it is held.
-fn write_unmaps(word: *mut u64, value: u64) -> bool {
+/// Whether a write of the page at `write` is unmapped in a range holding `watch` first: the test hook holds the next
+/// zap of such a range, and the write waits for it while it is held.
+fn write_zaps(write: *mut u64, watch: *mut u64, value: u64) -> bool {
     use crate::away::{hold_zap_flush, hook};
-    std::fs::write(hook("hold_zap_at"), format!("{}\n", word as usize))
+    std::fs::write(hook("hold_zap_at"), format!("{}\n", watch as usize))
         .expect("the module watches this process's zaps");
     std::fs::write(hook("hold_zap_flush"), "1\n").expect("the module holds the next zap");
-    let at = word as usize;
+    let at = write as usize;
     let writing = std::thread::spawn(move || {
         // SAFETY: a word of a live, writable mapping, which outlives the thread.
         unsafe { (at as *mut u64).write_volatile(value) };
@@ -513,6 +513,11 @@ fn write_unmaps(word: *mut u64, value: u64) -> bool {
     writing.join().expect("the write is done");
     std::fs::write(hook("hold_zap_at"), "0\n").expect("the module lets this process go");
     unmapped
+}
+
+/// Whether a write of the page at `word` unmaps the page anywhere first.
+fn write_unmaps(word: *mut u64, value: u64) -> bool {
+    write_zaps(word, word, value)
 }
 
 /// A region started from a point whose pages another region maps too (the machine the point was taken of, or another
@@ -574,6 +579,68 @@ fn a_copy_up_unmaps_the_page_below_only_where_its_own_region_maps_it() {
     println!("virtax-try: a copy-up unmapped the page below only where its own region mapped it");
     removed(&control, vec![(started, mapping), (source, source_mapping)]);
     forgotten(&control, [&point]);
+}
+
+/// Once writes are dense, one copy-up unmaps the neighbouring pages its run may still map below, but copies none of
+/// them up: a sparse first write unmaps no neighbour, a write already unmapped needs no second zap, and the neighbours
+/// still share the frozen layer until they are written themselves.
+#[test]
+#[ignore = "needs root and the host module loaded"]
+fn dense_copy_ups_unmap_their_run_without_copying_its_pages_up() {
+    crate::away::test_hooks();
+    const PAGES: u64 = 32;
+    let run = std::process::id();
+    let control = crate::common::open().unwrap();
+    let (region, mapping) = mapped(&control, PAGES, &[], &format!("zap-run-{run}"));
+    for index in 0..PAGES {
+        mapping.write(index, 0x11);
+    }
+    let region = freeze(&control, &region);
+    let frozen = frozen_layer(&region);
+    let word = |index: u64| {
+        mapping
+            .address()
+            .0
+            .wrapping_add((index * PAGE) as usize)
+            .cast::<u64>()
+    };
+    mapping.write(0, 0x21);
+    assert!(
+        write_zaps(word(1), word(2), 0x22),
+        "a write beside a written page unmaps a neighbour of its run"
+    );
+    assert_eq!(
+        pages(&control.holds(&region.chain.own).unwrap().unwrap()),
+        vec![(0, 2)],
+        "the neighbour itself was not copied up"
+    );
+    assert!(
+        !write_unmaps(word(2), 0x23),
+        "a write of a page the run's zap already unmapped unmaps nothing again"
+    );
+    assert_eq!(
+        mapping.page(2)[100],
+        0x11,
+        "the neighbour still read the frozen page until it was written"
+    );
+    assert!(
+        !write_zaps(word(24), word(25), 0x24),
+        "a sparse first write of its run unmaps no neighbour"
+    );
+    assert!(
+        write_zaps(word(25), word(26), 0x25),
+        "a write beside a written page of its run unmaps a neighbour again"
+    );
+    assert_eq!(
+        pages(&control.holds(&region.chain.own).unwrap().unwrap()),
+        vec![(0, 3), (24, 2)],
+        "only the written pages were copied up"
+    );
+    println!(
+        "virtax-try: dense copy-ups unmapped their run without copying its pages up; a sparse write unmapped no neighbour"
+    );
+    removed(&control, vec![(region, mapping)]);
+    forgotten(&control, [&frozen]);
 }
 
 /// A second shared mapping of the same memory as `mapping`, as the storage server has of a machine's memory through the
