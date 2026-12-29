@@ -1272,6 +1272,7 @@ struct Shared<C, P> {
     /// and the machines it said it does not run: see [`runs`].
     runs: runs::Runs,
     longest: usize,
+    flatten_captures: bool,
     move_way: virtax_cluster::configuration::MoveWay,
     /// What a moving machine's switch aims at holding it still for, and the
     /// longest it may be held still for a move, when the move asks for no
@@ -3938,6 +3939,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 landing: Arc::default(),
                 runs: Arc::default(),
                 longest: LONGEST,
+                flatten_captures: false,
                 move_way: virtax_cluster::configuration::MoveWay::default(),
                 still: straight::STILL,
                 still_at_most: STILL_AT_MOST,
@@ -4023,6 +4025,12 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
     /// made shorter.
     pub fn with_longest(mut self, longest: usize) -> Self {
         self.shared_mut().longest = longest;
+        self
+    }
+
+    /// Whether captures flatten the frozen layers of each memory region.
+    pub fn with_flatten_captures(mut self, flatten: bool) -> Self {
+        self.shared_mut().flatten_captures = flatten;
         self
     }
 
@@ -12084,6 +12092,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if self.still.is_none() {
             self.still = Some(self.shared.gate.hold(id)?);
         }
+        let flatten_captures = self.flatten_captures;
         let running = self
             .running
             .as_mut()
@@ -12140,13 +12149,23 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .iter()
                 .map(|region| region.name.clone())
                 .collect();
+            let flatten = flatten_captures;
             let (memory, machine) = (Arc::clone(&memory), id.0.clone());
             let frozen = blocking(move || {
                 names
                     .iter()
                     .map(|region| {
                         let own = MemoryLayerName::from(fresh(&machine));
-                        memory.freeze(region, &own).map_err(freeze_failed)
+                        let made = memory.freeze(region, &own).map_err(freeze_failed)?;
+                        if !flatten || made.under.len() < 2 {
+                            return Ok(made);
+                        }
+                        let flattened = MemoryLayerName::from(fresh(&machine));
+                        memory
+                            .merge(region, &made.under, &flattened)
+                            .map_err(|error| {
+                                error.context("its frozen memory layers cannot be flattened")
+                            })
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
             })

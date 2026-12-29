@@ -84,6 +84,47 @@ async fn deep_with_newest_kept(bench: &Bench, machine: &str, prefix: &str) -> St
     }
 }
 
+/// A worker told to flatten captures gives each point after the first one
+/// one flattened memory layer, while the machine keeps only that layer and its
+/// own under its region.
+#[tokio::test]
+async fn a_capture_flattens_its_frozen_layers_when_the_worker_is_told_to() {
+    let bench = Bench::flattening().await;
+    bench.create("m-flat", "10.64.0.3").await;
+    want(&bench.local, phase_of("m-flat", Phase::Running)).await;
+    let first = captured(&bench, "m-flat", "p-flat-1").await;
+    assert_eq!(first.len(), 1, "the first capture has one frozen layer");
+    assert_eq!(merges(&bench), 0, "one layer needs no flattening");
+    let second = captured(&bench, "m-flat", "p-flat-2").await;
+    assert_eq!(
+        second.len(),
+        1,
+        "the second capture's two frozen layers are flattened: {second:?}"
+    );
+    assert_eq!(merges(&bench), 1, "the second capture was flattened");
+    assert_ne!(
+        second[0], first[0],
+        "the flattened layer is a layer of its own"
+    );
+    assert_eq!(
+        layers_of(&bench, "m-flat").len(),
+        2,
+        "the machine keeps the flattened layer and its own"
+    );
+    let third = captured(&bench, "m-flat", "p-flat-3").await;
+    assert_eq!(
+        third.len(),
+        1,
+        "the third capture is flattened again: {third:?}"
+    );
+    assert_eq!(merges(&bench), 2, "every later capture was flattened");
+    assert_ne!(
+        third[0], second[0],
+        "each flattened capture is a layer of its own"
+    );
+    bench.end().await;
+}
+
 /// A machine whose newest point is always kept, so that the point names every
 /// layer under the region, has those layers merged once the region is past
 /// half the most a region may have. The point goes on naming the layers it

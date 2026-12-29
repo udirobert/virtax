@@ -747,6 +747,11 @@ pub struct Own {
     /// How many layers a region of a machine's memory may have before the
     /// worker merges some of them into one; 8 unless given.
     pub longest: Option<u32>,
+    /// Whether a capture flattens the frozen layers of each memory region
+    /// into one layer, trading storage shared with earlier points for a
+    /// point whose first copy holds no superseded layer pages; off unless given.
+    #[serde(default)]
+    pub flatten_captures: bool,
     /// How a moving machine's memory is read on this worker: "mapping",
     /// through a mapping of it, or "module", region by region through the
     /// host module; "module" unless given when `put_away` is set, "mapping"
