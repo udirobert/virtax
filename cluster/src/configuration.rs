@@ -747,6 +747,12 @@ pub struct Own {
     /// How many layers a region of a machine's memory may have before the
     /// worker merges some of them into one; 8 unless given.
     pub longest: Option<u32>,
+    /// Whether a machine started from a point whose memory layers this worker
+    /// holds none of has each region's brought chain flattened into one layer
+    /// once it runs, trading a newly written layer for no superseded layer
+    /// pages held here; off unless given.
+    #[serde(default)]
+    pub flatten_first_bring: bool,
     /// How a moving machine's memory is read on this worker: "mapping",
     /// through a mapping of it, or "module", region by region through the
     /// host module; "module" unless given when `put_away` is set, "mapping"

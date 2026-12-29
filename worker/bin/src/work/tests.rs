@@ -7122,10 +7122,23 @@ impl Bench {
         Self::prepared(silences, |_, _, _| {}).await
     }
 
+    /// A bench whose worker flattens every memory chain it brings cold.
+    async fn flattening_first_bring() -> Self {
+        Self::configured(Silences::default(), true, |_, _, _| {}).await
+    }
+
     /// A bench whose worker starts once `before` has had its directory, its
     /// cluster and its storage server: as a worker started again finds them.
     async fn prepared(
         silences: Silences,
+        before: impl FnOnce(&Path, &Arc<Local>, &Arc<Mutex<Here>>),
+    ) -> Self {
+        Self::configured(silences, false, before).await
+    }
+
+    async fn configured(
+        silences: Silences,
+        flatten_first_bring: bool,
         before: impl FnOnce(&Path, &Arc<Local>, &Arc<Mutex<Here>>),
     ) -> Self {
         let directory = tempfile::tempdir().unwrap();
@@ -7178,7 +7191,8 @@ impl Bench {
             nets: nets(),
         })
         .unwrap()
-        .with_silences(silences);
+        .with_silences(silences)
+        .with_flatten_first_bring(flatten_first_bring);
         let runs = crate::work::runs::Runs::default();
         let worker = worker.with_runs(runs.clone()).unwrap();
         let shared = Arc::clone(&worker.shared);

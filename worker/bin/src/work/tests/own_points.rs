@@ -49,6 +49,23 @@ fn merges(bench: &Bench) -> u64 {
     bench.memory.0.lock().unwrap().merged
 }
 
+/// Waits until none of `layers` is in the host module here.
+async fn forgotten_here(bench: &Bench, layers: &[MemoryLayerName]) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            {
+                let module = bench.memory.0.lock().unwrap();
+                if layers.iter().all(|layer| !module.layers.contains(layer)) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the point's layers are forgotten here once nothing here uses them");
+}
+
 /// Waits until the host module has made more than `before` merges, and the
 /// cluster has the region of `machine` over the merged layer.
 async fn merged_since(bench: &Bench, machine: &str, before: u64) {
@@ -82,6 +99,107 @@ async fn deep_with_newest_kept(bench: &Bench, machine: &str, prefix: &str) -> St
         }
         assert!(round < super::super::MOST_LAYERS, "the region grows");
     }
+}
+
+/// A machine carried on from a point whose layers this worker holds none of
+/// has the point's chain flattened once it runs. The point goes on naming
+/// the chain it had; the copy's region goes over to one flattened layer and
+/// its own, and a capture of the copy then names the flattened layer as any
+/// other frozen layer.
+#[tokio::test]
+async fn a_point_chain_brought_cold_is_flattened_once_the_copy_runs() {
+    let bench = Bench::flattening_first_bring().await;
+    bench.create("m-cold-flat", "10.64.0.3").await;
+    want(&bench.local, phase_of("m-cold-flat", Phase::Running)).await;
+    captured(&bench, "m-cold-flat", "p-cold-flat-1").await;
+    let named = captured(&bench, "m-cold-flat", "p-cold-flat-2").await;
+    assert_eq!(named.len(), 2, "the second point names two frozen layers");
+    gone(&bench, "m-cold-flat").await;
+    forgotten_here(&bench, &named).await;
+
+    let before = merges(&bench);
+    want(
+        &bench.local,
+        Want::CarryOn {
+            point: "p-cold-flat-2".into(),
+            machine: "n-cold-flat".into(),
+        },
+    )
+    .await;
+    want(&bench.local, phase_of("n-cold-flat", Phase::Running)).await;
+
+    let region = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let region = layers_of(&bench, "n-cold-flat");
+            if merges(&bench) > before
+                && region.len() == 2
+                && !named.iter().any(|layer| region.contains(layer))
+            {
+                break region;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the cold-brought chain is flattened and the cluster has the short chain");
+    assert_ne!(
+        region[0], region[1],
+        "the flattened layer and the copy's own layer are two layers"
+    );
+    let afterwards: Vec<MemoryLayerName> = bench.local.state().points
+        [&PointId::from("p-cold-flat-2")]
+        .memory()
+        .cloned()
+        .collect();
+    assert_eq!(
+        afterwards, named,
+        "the point goes on naming the chain it had"
+    );
+
+    let captured_copy = captured(&bench, "n-cold-flat", "p-cold-copy").await;
+    assert_eq!(
+        captured_copy.len(),
+        2,
+        "a capture of the copy names the flattened layer and the copy's frozen own layer: {captured_copy:?}"
+    );
+    assert_eq!(
+        captured_copy[0], region[0],
+        "the flattened layer is captured as any other frozen layer"
+    );
+    bench.end().await;
+}
+
+/// Only a cold bring is flattened: a copy made while the point's layers are
+/// already here keeps sharing them, and no flattened copy of them is written.
+#[tokio::test]
+async fn a_point_chain_already_here_is_not_flattened() {
+    let bench = Bench::flattening_first_bring().await;
+    bench.create("m-warm-flat", "10.64.0.3").await;
+    want(&bench.local, phase_of("m-warm-flat", Phase::Running)).await;
+    captured(&bench, "m-warm-flat", "p-warm-flat-1").await;
+    let named = captured(&bench, "m-warm-flat", "p-warm-flat-2").await;
+    assert_eq!(named.len(), 2, "the second point names two frozen layers");
+
+    let before = merges(&bench);
+    want(
+        &bench.local,
+        Want::CarryOn {
+            point: "p-warm-flat-2".into(),
+            machine: "n-warm-flat".into(),
+        },
+    )
+    .await;
+    want(&bench.local, phase_of("n-warm-flat", Phase::Running)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(merges(&bench), before, "no warm chain is flattened");
+    let region = layers_of(&bench, "n-warm-flat");
+    assert_eq!(
+        region[..region.len() - 1],
+        named[..],
+        "the warm copy keeps the point's own layers: {region:?}"
+    );
+    bench.end().await;
 }
 
 /// A machine whose newest point is always kept, so that the point names every

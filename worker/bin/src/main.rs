@@ -1262,6 +1262,7 @@ async fn serve<C: cluster::Cluster>(
     })?
     .with_guests(guests)
     .with_longest(usize::try_from(own.longest())?)
+    .with_flatten_first_bring(own.flatten_first_bring)
     .with_move_way(own.move_way)
     .with_stills(move_still, move_still_at_most)
     .with_landing(landing)

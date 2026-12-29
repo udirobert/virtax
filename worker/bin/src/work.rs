@@ -1272,6 +1272,11 @@ struct Shared<C, P> {
     /// and the machines it said it does not run: see [`runs`].
     runs: runs::Runs,
     longest: usize,
+    flatten_first_bring: bool,
+    /// The point memory chains, by machine and region, brought here cold and
+    /// to be flattened once the machine runs: each chain exactly as the point
+    /// named it, so that a chain changed since is left as it is.
+    first_brings: Mutex<BTreeMap<MachineId, Vec<Vec<MemoryLayerName>>>>,
     move_way: virtax_cluster::configuration::MoveWay,
     /// What a moving machine's switch aims at holding it still for, and the
     /// longest it may be held still for a move, when the move asks for no
@@ -3938,6 +3943,8 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 landing: Arc::default(),
                 runs: Arc::default(),
                 longest: LONGEST,
+                flatten_first_bring: false,
+                first_brings: Mutex::default(),
                 move_way: virtax_cluster::configuration::MoveWay::default(),
                 still: straight::STILL,
                 still_at_most: STILL_AT_MOST,
@@ -4023,6 +4030,13 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
     /// made shorter.
     pub fn with_longest(mut self, longest: usize) -> Self {
         self.shared_mut().longest = longest;
+        self
+    }
+
+    /// Whether a point memory chain brought here cold is flattened once the
+    /// machine started from it runs.
+    pub fn with_flatten_first_bring(mut self, flatten: bool) -> Self {
+        self.shared_mut().flatten_first_bring = flatten;
         self
     }
 
@@ -10210,6 +10224,69 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         Ok(())
     }
 
+    /// Flattens the point memory chains `id` brought here cold, one region
+    /// at a time, once it runs. The flattened layer is the machine's own
+    /// cache of the chain it replaces: the point goes on naming the chain it
+    /// had, while the usual chain agreement saves the flattened layer and
+    /// tells the cluster of it beside the layers it replaces. Answers whether
+    /// a merge was made.
+    async fn flatten_first_bring(&mut self, id: &MachineId) -> anyhow::Result<bool> {
+        let Some(mut pending) = lock(&self.shared.first_brings).remove(id) else {
+            return Ok(false);
+        };
+        let Some(held) = lock(&self.held).0.get(id).cloned() else {
+            return Ok(false);
+        };
+        let mut flattened = false;
+        let mut replaced = Vec::new();
+        for region in &held.regions {
+            let Some(at) = pending.iter().position(|chain| chain == &region.under) else {
+                continue;
+            };
+            let chain = pending.remove(at);
+            if chain.len() < 2 {
+                continue;
+            }
+            let merged = MemoryLayerName::from(fresh(&id.0));
+            let (name, run) = (region.name.clone(), chain.clone());
+            let made = {
+                let merged = merged.clone();
+                self.with_memory(move |memory| memory.merge(&name, &run, &merged))
+                    .await
+            };
+            let made = match made {
+                Ok(made) => made,
+                Err(error) => {
+                    pending.push(chain);
+                    if !pending.is_empty() {
+                        lock(&self.shared.first_brings).insert(id.clone(), pending);
+                    }
+                    return Err(error.context("its cold-brought memory layers cannot be flattened"));
+                }
+            };
+            if let Some(entry) = lock(&self.held).0.get_mut(id) {
+                for found in entry
+                    .regions
+                    .iter_mut()
+                    .filter(|found| found.name == region.name)
+                {
+                    found.under.clone_from(&made.under);
+                }
+            }
+            self.regions_removed
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            flattened = true;
+            replaced.extend(chain);
+        }
+        if !flattened {
+            return Ok(false);
+        }
+        self.keep_held(durable::Keeping::Synced);
+        tracing::info!(%id, layers = replaced.len(), "the memory chains a machine brought here cold are flattened");
+        self.forget_merged_away(id, &replaced).await;
+        Ok(true)
+    }
+
     /// Keeps the memory of `id` short: a region with more than `longest`
     /// layers has the run of them that only this machine has merged into
     /// one, which the pool is given. The cluster learns of the merged layer
@@ -10224,9 +10301,13 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         {
             return;
         }
-        let done = match self.agree_chain(state, id).await {
-            Ok(true) => self.merge_one(state, id).await,
-            Ok(false) => Ok(()),
+        let done = match self.flatten_first_bring(id).await {
+            Ok(true) => self.agree_chain(state, id).await.map(|_| ()),
+            Ok(false) => match self.agree_chain(state, id).await {
+                Ok(true) => self.merge_one(state, id).await,
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error),
         };
         match done {
@@ -11524,6 +11605,16 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .iter()
                 .flat_map(|region| region.layers.iter().cloned())
                 .collect();
+            let chains: Vec<Vec<MemoryLayerName>> =
+                regions.iter().map(|region| region.layers.clone()).collect();
+            let cold = self.shared.flatten_first_bring
+                && chains.iter().any(|chain| chain.len() >= 2)
+                && layers
+                    .iter()
+                    .all(|layer| self.parts.memory.held(layer).is_err());
+            if cold {
+                lock(&self.shared.first_brings).insert(id.clone(), chains);
+            }
             self.bring(Some(id), &layers).await?;
         }
         match self.make(id, wanted, &regions, keeping) {
